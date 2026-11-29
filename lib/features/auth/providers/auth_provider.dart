@@ -36,7 +36,12 @@ final class AuthError extends AuthState {
 /// Notifier yang mengelola state autentikasi:
 /// initial -> loading -> authenticated / error, plus logout & auto login.
 class AuthNotifier extends ChangeNotifier {
-  AuthNotifier(this.authService, this.storage, this.apiClient);
+  AuthNotifier(this.authService, this.storage, this.apiClient) {
+    // Token expired / invalid di tengah sesi -> akhiri sesi.
+    apiClient.onUnauthorized = () {
+      logout();
+    };
+  }
 
   final AuthService authService;
   final FlutterSecureStorage storage;
@@ -44,6 +49,11 @@ class AuthNotifier extends ChangeNotifier {
 
   AuthState _state = AuthInitial();
   AuthState get currentState => _state;
+
+  /// true hanya selama membaca sesi dari storage. Router memakainya supaya
+  /// splash tidak berpindah ke pilih peran sebelum auto login selesai.
+  bool _restoring = false;
+  bool get restoring => _restoring;
 
   bool get isAuthenticated => _state is AuthAuthenticated;
 
@@ -57,11 +67,24 @@ class AuthNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> login(String email, String password) async {
+  /// [expectedRole] dipakai halaman masuk per peran. Akun owner tidak boleh
+  /// masuk lewat pintu staff, dan sebaliknya. Pemeriksaan terjadi di sini,
+  /// bukan hanya di UI, supaya tidak bisa dilewati lewat URL langsung.
+  Future<void> login(
+    String email,
+    String password, {
+    String? expectedRole,
+  }) async {
     _set(AuthLoading());
 
     try {
       final session = await authService.login(email, password);
+      if (expectedRole != null && session.user.role != expectedRole) {
+        _set(AuthError(expectedRole == 'staff'
+            ? 'Akun ini bukan akun staff. Masuk sebagai owner atau minta akun staff dari owner Anda.'
+            : 'Akun ini bukan akun owner. Masuk sebagai staff.'));
+        return;
+      }
       await _saveSession(session);
       _set(AuthAuthenticated(session.user));
     } on ApiException catch (error) {
@@ -86,31 +109,56 @@ class AuthNotifier extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    apiClient.setToken(null);
     await storage.delete(key: authTokenKey);
     await storage.delete(key: authUserKey);
     _set(AuthInitial());
   }
 
   Future<void> tryAutoLogin() async {
-    final token = await storage.read(key: authTokenKey);
-    if (token == null) {
-      _set(AuthInitial());
-      return;
-    }
-
-    final userJson = await storage.read(key: authUserKey);
-    if (userJson == null) {
-      _set(AuthInitial());
-      return;
-    }
-
+    _restoring = true;
+    notifyListeners();
     try {
-      final user = AuthUser.fromJson(
-        Map<String, dynamic>.from(jsonDecode(userJson) as Map<String, dynamic>),
-      );
-      _set(AuthAuthenticated(user));
-    } catch (_) {
-      _set(AuthInitial());
+      final token = await storage.read(key: authTokenKey);
+      if (token == null) {
+        _set(AuthInitial());
+        return;
+      }
+
+      final userJson = await storage.read(key: authUserKey);
+      if (userJson == null) {
+        _set(AuthInitial());
+        return;
+      }
+
+      final AuthUser cached;
+      try {
+        cached = AuthUser.fromJson(
+          Map<String, dynamic>.from(jsonDecode(userJson) as Map<String, dynamic>),
+        );
+      } catch (_) {
+        _set(AuthInitial());
+        return;
+      }
+
+      apiClient.setToken(token);
+      _set(AuthAuthenticated(cached));
+
+      // Segarkan data user dari GET /users/profile supaya role/email yang
+      // tampil bukan cache lama. Kalau gagal (offline / 5xx), sesi tetap
+      // jalan dengan cache — ini penyempurnaan, bukan syarat login.
+      try {
+        final fresh = await authService.fetchProfile();
+        await _saveSession(AuthSession(user: fresh, token: token));
+        _set(AuthAuthenticated(fresh));
+      } on ApiException {
+        // 401 sudah diakhiri lewat onUnauthorized; error lain biarkan cache.
+      } catch (_) {
+        // Offline: tetap pakai data cache.
+      }
+    } finally {
+      _restoring = false;
+      notifyListeners();
     }
   }
 
