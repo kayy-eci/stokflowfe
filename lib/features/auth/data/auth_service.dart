@@ -1,4 +1,5 @@
 import '../../../core/network/api_client.dart';
+import '../../../core/utils/json.dart';
 
 /// Data user yang tersimpan setelah login/register.
 class AuthUser {
@@ -19,9 +20,13 @@ class AuthUser {
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
+  /// `id` wajib lewat [asInt]: backend mengirim kolom `id` sebagai string
+  /// (mis. `"id": "18"`), bukan angka. Cast `as num` di sini melempar
+  /// TypeError yang tampil sebagai "registrasi gagal" padahal akun sudah
+  /// dibuat di server.
   factory AuthUser.fromJson(Map<String, dynamic> json) {
     return AuthUser(
-      id: (json['id'] as num).toInt(),
+      id: asInt(json['id']),
       name: json['name']?.toString() ?? '',
       email: json['email']?.toString() ?? '',
       role: json['role']?.toString() ?? 'staff',
@@ -39,12 +44,7 @@ class AuthUser {
         'updated_at': updatedAt?.toIso8601String(),
       };
 
-  static DateTime? _toDateTime(Object? value) {
-    if (value == null) return null;
-    if (value is DateTime) return value;
-    if (value is num) return DateTime.fromMillisecondsSinceEpoch(value.toInt() * 1000);
-    return DateTime.tryParse(value.toString());
-  }
+  static DateTime? _toDateTime(Object? value) => asDateTime(value);
 }
 
 /// Session yang berisi user dan token setelah login/register berhasil.
@@ -77,6 +77,15 @@ class AuthService {
       user: AuthUser.fromJson(Map<String, dynamic>.from(data['user'])),
       token: data['token']?.toString() ?? '',
     );
+  }
+
+  Future<AuthUser> fetchProfile() async {
+    final body = await apiClient.get('/users/profile');
+    final data = body['data'];
+    if (data is! Map<String, dynamic>) {
+      throw ApiException(400, 'Respons backend tidak valid');
+    }
+    return AuthUser.fromJson(data);
   }
 
   Future<AuthSession> register(String name, String email, String password) async {
