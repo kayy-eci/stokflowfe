@@ -43,3 +43,15 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+
+.agents 
+.aider-desk
+.openhands
+
+.skills-lock.json
+skills-lock.json
+
+# Tooling agent dan aset sumber yang tidak dipakai aplikasi
+.vibecode/
+assets/images/logo.jpg
